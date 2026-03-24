@@ -1,7 +1,5 @@
 var _ = require('lodash');
 
-// Removes old monitoring data. We only want basic monitoring with the last 100 events.
-// We keep last 80 and remove the rest to be sure.
 function serverMonitoringCleanup(db, conn){
     var exclude = {
         eventDate: 0,
@@ -16,7 +14,7 @@ function serverMonitoringCleanup(db, conn){
         docCounts: 0
     };
 
-    var retainedRecords = (24 * 60) * 60 / 30; // 24 hours worth of 30 sec blocks (data refresh interval)
+    var retainedRecords = (24 * 60) * 60 / 30;
 
     db.find({connectionName: conn}).skip(retainedRecords).sort({eventDate: -1}).projection(exclude).exec(function (err, serverEvents){
         var idArray = [];
@@ -28,7 +26,6 @@ function serverMonitoringCleanup(db, conn){
     });
 };
 
-// runs a regular job against the connections and inserts into a local DB
 var currDocCounts = {
     queried: 0,
     inserted: 0,
@@ -39,53 +36,53 @@ var currDocCounts = {
 exports.serverMonitoring = function (monitoringDB, dbs){
     if(dbs){
         Object.keys(dbs).forEach(function(key){
-            var adminDb = dbs[key].native.admin();
-            adminDb.serverStatus(function(err, info){
-                // if we got data back from db. If not, normally related to permissions
-                var dataRetrieved = false;
-                if(info){
-                    dataRetrieved = true;
-                }
+            var client = dbs[key].native;
+            var adminDb = client.db('admin').admin();
 
-                // doc numbers. We get the last interval number and subtract the current to get the diff
-                var docCounts = '';
-                var activeClients = '';
-                var pid = 'N/A';
-                var version = 'N/A';
-                var uptime = 'N/A';
-                var connections = '';
-                var memory = '';
+            adminDb.serverStatus()
+                .then(function(info){
+                    var dataRetrieved = false;
+                    if(info){
+                        dataRetrieved = true;
+                    }
 
-                // set the values if we can get them
-                if(info){
-                    docCounts = info.metrics ? getDocCounts(currDocCounts, info.metrics.document) : 0;
-                    activeClients = info.globalLock ? info.globalLock.activeClients : 0;
-                    pid = info.pid;
-                    version = info.version;
-                    uptime = info.uptime;
-                    connections = info.connections;
-                    memory = info.mem;
-                }
+                    var docCounts = '';
+                    var activeClients = '';
+                    var pid = 'N/A';
+                    var version = 'N/A';
+                    var uptime = 'N/A';
+                    var connections = '';
+                    var memory = '';
 
-                var doc = {
-                    eventDate: new Date(),
-                    pid: pid,
-                    version: version,
-                    uptime: uptime,
-                    activeClients: activeClients,
-                    connectionName: key,
-                    connections: connections,
-                    memory: memory,
-                    dataRetrieved: dataRetrieved,
-                    docCounts: docCounts
-                };
+                    if(info){
+                        docCounts = info.metrics ? getDocCounts(currDocCounts, info.metrics.document) : 0;
+                        activeClients = info.globalLock ? info.globalLock.activeClients : 0;
+                        pid = info.pid;
+                        version = info.version;
+                        uptime = info.uptime;
+                        connections = info.connections;
+                        memory = info.mem;
+                    }
 
-                // insert the data into local DB
-                monitoringDB.insert(doc, function (err, newDoc){});
+                    var doc = {
+                        eventDate: new Date(),
+                        pid: pid,
+                        version: version,
+                        uptime: uptime,
+                        activeClients: activeClients,
+                        connectionName: key,
+                        connections: connections,
+                        memory: memory,
+                        dataRetrieved: dataRetrieved,
+                        docCounts: docCounts
+                    };
 
-                // clean up old docs
-                serverMonitoringCleanup(monitoringDB, key);
-            });
+                    monitoringDB.insert(doc, function (err, newDoc){});
+                    serverMonitoringCleanup(monitoringDB, key);
+                })
+                .catch(function(err){
+                    console.error('Monitoring error for ' + key + ': ' + err);
+                });
         });
     }
 };
@@ -98,7 +95,6 @@ function getDocCounts(currCounts, newCounts){
         updated: 0
     };
 
-    // queried
     if(currCounts.queried === 0){
         currCounts.queried = newCounts.returned;
     }else{
@@ -106,7 +102,6 @@ function getDocCounts(currCounts, newCounts){
         currCounts.queried = newCounts.returned;
     }
 
-    // inserts
     if(currCounts.inserted === 0){
         currCounts.inserted = newCounts.inserted;
     }else{
@@ -114,7 +109,6 @@ function getDocCounts(currCounts, newCounts){
         currCounts.inserted = newCounts.inserted;
     }
 
-    // deleted
     if(currCounts.deleted === 0){
         currCounts.deleted = newCounts.deleted;
     }else{
@@ -122,7 +116,6 @@ function getDocCounts(currCounts, newCounts){
         currCounts.deleted = newCounts.deleted;
     }
 
-    // updated
     if(currCounts.updated === 0){
         currCounts.updated = newCounts.updated;
     }else{

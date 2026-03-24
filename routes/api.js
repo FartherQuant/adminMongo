@@ -3,28 +3,23 @@ var router = express.Router();
 var _ = require('lodash');
 var common = require('./common');
 
-// runs on all routes and checks password if one is setup
 router.all('/api/*', common.checkLogin, function (req, res, next){
     next();
 });
 
-// pagination API
 router.post('/api/:conn/:db/:coll/:page', function (req, res, next){
     var connection_list = req.app.locals.dbConnections;
     var ejson = require('mongodb-extended-json');
     var docs_per_page = parseInt(req.body.docsPerPage) !== undefined ? parseInt(req.body.docsPerPage) : 5;
 
-    // Check for existance of connection
     if(connection_list[req.params.conn] === undefined){
         res.status(400).json({'msg': req.i18n.__('Invalid connection name')});
     }
 
-    // Validate database name
     if(req.params.db.indexOf(' ') > -1){
         res.status(400).json({'msg': req.i18n.__('Invalid database name')});
     }
 
-    // Get DB's form pool
     var mongo_db = connection_list[req.params.conn].native.db(req.params.db);
 
     var page_size = docs_per_page;
@@ -54,47 +49,47 @@ router.post('/api/:conn/:db/:coll/:page', function (req, res, next){
         }
     }
 
-    mongo_db.collection(req.params.coll).find(query_obj, {skip: skip, limit: limit}).toArray(function (err, result){
-        if(err){
+    Promise.all([
+        mongo_db.collection(req.params.coll).find(query_obj).skip(skip).limit(limit).toArray(),
+        mongo_db.collection(req.params.coll).find({}).skip(skip).limit(limit).toArray(),
+        mongo_db.collection(req.params.coll).countDocuments(query_obj)
+    ])
+        .then(function(results){
+            var result = results[0];
+            var simpleSearchFields = results[1];
+            var doc_count = results[2];
+
+            var fields = [];
+            for(var i = 0; i < simpleSearchFields.length; i++){
+                var doc = simpleSearchFields[i];
+                for(var key in doc){
+                    if(key === '__v')continue;
+                    fields.push(key);
+                };
+            }
+
+            fields = fields.filter(function (item, pos){
+                return fields.indexOf(item) === pos;
+            });
+
+            var return_data = {
+                data: result,
+                fields: fields,
+                total_docs: doc_count,
+                deleteButton: req.i18n.__('Delete'),
+                linkButton: req.i18n.__('Link'),
+                editButton: req.i18n.__('Edit'),
+                validQuery: validQuery,
+                queryMessage: queryMessage
+            };
+            res.status(200).json(return_data);
+        })
+        .catch(function(err){
             console.error(err);
             res.status(500).json(err);
-        }else{
-            mongo_db.collection(req.params.coll).find({}, {skip: skip, limit: limit}).toArray(function (err, simpleSearchFields){
-                // get field names/keys of the Documents in collection
-                var fields = [];
-                for(var i = 0; i < simpleSearchFields.length; i++){
-                    var doc = simpleSearchFields[i];
-
-                    for(var key in doc){
-                        if(key === '__v')continue;
-                        fields.push(key);
-                    }
-                };
-
-                fields = fields.filter(function (item, pos){
-                    return fields.indexOf(item) === pos;
-                });
-
-                // get total num docs in query
-                mongo_db.collection(req.params.coll).count(query_obj, function (err, doc_count){
-                    var return_data = {
-                        data: result,
-                        fields: fields,
-                        total_docs: doc_count,
-                        deleteButton: req.i18n.__('Delete'),
-                        linkButton: req.i18n.__('Link'),
-                        editButton: req.i18n.__('Edit'),
-                        validQuery: validQuery,
-                        queryMessage: queryMessage
-                    };
-                    res.status(200).json(return_data);
-                });
-            });
-        }
-    });
+        });
 });
 
-// Gets monitoring data
 router.get('/api/monitoring/:conn', function (req, res, next){
     var dayBack = new Date();
     dayBack.setDate(dayBack.getDate() - 1);
@@ -121,19 +116,16 @@ router.get('/api/monitoring/:conn', function (req, res, next){
             if(serverEvents[0].dataRetrieved === true){
                 if(serverEvents){
                     _.each(serverEvents, function (value, key){
-                        // connections
                         if(value.connections){
                             connectionsCurrent.push({x: value.eventDate, y: value.connections.current});
                             connectionsAvailable.push({x: value.eventDate, y: value.connections.available});
                             connectionsTotalCreated.push({x: value.eventDate, y: value.connections.totalCreated});
                         }
-                        // clients
                         if(value.activeClients){
                             clientsTotal.push({x: value.eventDate, y: value.activeClients.total});
                             clientsReaders.push({x: value.eventDate, y: value.activeClients.readers});
                             clientsWriters.push({x: value.eventDate, y: value.activeClients.writers});
                         }
-                        // memory
                         if(value.memory){
                             memoryVirtual.push({x: value.eventDate, y: value.memory.virtual});
                             memoryMapped.push({x: value.eventDate, y: value.memory.mapped});
@@ -168,7 +160,6 @@ router.get('/api/monitoring/:conn', function (req, res, next){
                 docsUpdated: averageDatapoints(docsUpdated, dataPointsLimit)
             };
 
-            // get hours or mins
             var uptime = (serverEvents[0].uptime / 60).toFixed(2);
             if(uptime > 61){
                 uptime = (uptime / 60).toFixed(2) + ' hours';
